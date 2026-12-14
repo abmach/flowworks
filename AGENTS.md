@@ -27,5 +27,6 @@ After completing work, reconcile the implementation and verified behavior with d
   `approve`) — approval is interactive and never automated. There is no
   GitHub Actions publish workflow: a single staging pipeline avoids
   double-staging the same version from two forges.
-- Tagging/publishing: the repository currently has no git tags
-  (git tag -l is empty).
+- Tagging: cut `vX.Y.Z` tags equal to `package.json`'s version (the
+  pipeline gates on the match); check `git tag -l` for existing tags before
+  tagging a release. The current version lives in `package.json`, not here.

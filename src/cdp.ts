@@ -163,10 +163,15 @@ type CdpEventHandler = (params: CdpParams, sessionId?: string) => void;
 /** One WebSocket to the browser's DevTools endpoint: request/response
  *  routed by id, event fan-out by method (per-session dispatch is done
  *  by BrowserContext, which knows each page's sessionId). */
-class CdpConnection {
+/** Default bound for one CDP request/response round trip. A browser that
+ *  freezes without closing its socket must fail the call, not hang the CLI
+ *  (every poll loop in cli.ts keys its deadline off a rejected evaluate). */
+export const CDP_SEND_TIMEOUT_MS = 30_000;
+
+export class CdpConnection {
   #ws: WebSocket;
   #nextId = 1;
-  #pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  #pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   #handlers = new Map<string, Set<CdpEventHandler>>();
   #dead: Error | null = null;
 
@@ -191,6 +196,7 @@ class CdpConnection {
         const p = this.#pending.get(msg.id);
         if (!p) return;
         this.#pending.delete(msg.id);
+        clearTimeout(p.timer);
         if (msg.error) p.reject(new Error(msg.error.message ?? JSON.stringify(msg.error)));
         else p.resolve(msg.result);
       } else if (msg.method) {
@@ -203,17 +209,24 @@ class CdpConnection {
 
   #die(err: Error): void {
     if (!this.#dead) this.#dead = err;
-    for (const [, p] of this.#pending) p.reject(this.#dead);
+    for (const [, p] of this.#pending) { clearTimeout(p.timer); p.reject(this.#dead); }
     this.#pending.clear();
   }
 
-  send<T = unknown>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+  /** Send one command; rejects after `timeoutMs` if the browser never
+   *  answers (disposing the connection so later calls fail fast instead of
+   *  piling up behind a frozen renderer). Exported for tests. */
+  send<T = unknown>(method: string, params: object = {}, sessionId?: string, timeoutMs = CDP_SEND_TIMEOUT_MS): Promise<T> {
     if (this.#dead) return Promise.reject(this.#dead);
     const id = this.#nextId++;
     const msg: Record<string, unknown> = { id, method, params };
     if (sessionId) msg.sessionId = sessionId;
     const { promise, resolve, reject } = Promise.withResolvers<T>();
-    this.#pending.set(id, { resolve, reject });
+    const timer = setTimeout(
+      () => this.#die(new Error(`timed out after ${timeoutMs}ms waiting for ${method} (browser connection closed)`)),
+      timeoutMs,
+    );
+    this.#pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
     this.#ws.send(JSON.stringify(msg));
     return promise;
   }
@@ -347,8 +360,6 @@ const ROUTED_EVENTS = [
   "Page.frameNavigated", "Page.navigatedWithinDocument",
   "Page.domContentEventFired", "Page.loadEventFired",
   "Page.fileChooserOpened",
-  "Page.downloadWillBegin", "Page.downloadProgress",
-  "Network.requestWillBeSent",
   "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed",
 ];
 
@@ -356,7 +367,6 @@ export class BrowserContext {
   readonly executablePath: string;
   /** The actual per-browser profile dir that was handed to --user-data-dir. */
   readonly userDataDir: string;
-  #downloadDir: string | null = null;
   #conn: CdpConnection;
   #child: ChildProcess;
   #viewport: { width: number; height: number; screenWidth?: number; screenHeight?: number };
@@ -383,16 +393,6 @@ export class BrowserContext {
     process.once("SIGTERM", this.#onSigTerm);
   }
 
-  /** Route the browser's native downloads into `dir` (instead of the user's
-   *  Downloads folder) and turn on Page.downloadWillBegin/downloadProgress. */
-  async setDownloadDir(dir: string): Promise<void> {
-    await this.#conn.send("Browser.setDownloadBehavior",
-      { behavior: "allow", downloadPath: dir, eventsEnabled: true });
-    this.#downloadDir = dir;
-  }
-
-  /** @internal - where BrowserContext.setDownloadDir routed downloads. */
-  downloadDirectory(): string | null { return this.#downloadDir; }
 
   pages(): Page[] { return [...this.#byTarget.values()]; }
 
@@ -454,9 +454,6 @@ export class BrowserContext {
 interface FrameEvent { frame: { id: string; parentId?: string; url: string } }
 interface NavigatedWithinDocumentEvent { frameId: string; url: string }
 interface FileChooserEvent { backendNodeId?: number }
-interface DownloadWillBeginEvent { suggestedFilename: string }
-interface DownloadProgressEvent { state: "inProgress" | "completed" | "canceled" }
-interface RequestWillBeSentEvent { request: { url: string; method?: string; postData?: string } }
 interface ResponseReceivedEvent { requestId: string; response?: { url: string } }
 interface NetworkDoneEvent { requestId: string }
 
@@ -471,8 +468,6 @@ export class Page {
   #cdpWaiters = new Map<string, Set<(params: CdpParams) => void>>(); // temporary (goto)
   #handlers = new Map<string, Set<(arg: unknown) => void>>();       // user-facing ("response")
   #chooserWaiters: Array<(fc: FileChooser) => void> = [];
-  #dlInfo: { suggestedFilename: string } | null = null; // from downloadWillBegin
-  #dlWaiters: Array<(d: Download | Error) => void> = []; // resolved on completed/canceled
   #netState = new Map<string, "headers" | "done" | "failed">();
   #netWaiters = new Map<string, Set<(state: "done" | "failed") => void>>();
   defaultTimeout = 30_000;
@@ -553,29 +548,6 @@ export class Page {
         waiter?.(new FileChooser(this, p.backendNodeId));
         return;
       }
-      case "Page.downloadWillBegin": {
-        const p = params as unknown as DownloadWillBeginEvent;
-        this.#dlInfo = { suggestedFilename: p.suggestedFilename };
-        return;
-      }
-      case "Page.downloadProgress": {
-        const p = params as unknown as DownloadProgressEvent;
-        if (!this.#dlInfo || p.state === "inProgress") return;
-        const info = this.#dlInfo;
-        this.#dlInfo = null;
-        let notify: (d: Download | Error) => void;
-        while ((notify = this.#dlWaiters.shift()!)) {
-          if (p.state === "completed") notify(new Download(this, info.suggestedFilename));
-          else notify(new Error("the browser download was canceled"));
-        }
-        return;
-      }
-      case "Network.requestWillBeSent": {
-        const p = params as unknown as RequestWillBeSentEvent;
-        const hs = this.#handlers.get("request");
-        if (hs) for (const h of hs) h(new CapturedRequest(p.request.url, p.request.method, p.request.postData));
-        return;
-      }
       case "Network.responseReceived": {
         const p = params as unknown as ResponseReceivedEvent;
         if (!p.response || this.#netState.has(p.requestId)) return;
@@ -624,16 +596,14 @@ export class Page {
   }
 
   on(kind: "response", h: (res: Response) => void): void;
-  on(kind: "request", h: (req: CapturedRequest) => void): void;
-  on(kind: string, h: (arg: unknown) => void): void {
+  on(kind: string, h: (arg: never) => void): void {
     let set = this.#handlers.get(kind);
     if (!set) { set = new Set(); this.#handlers.set(kind, set); }
     set.add(h as (arg: unknown) => void);
   }
 
   off(kind: "response", h: (res: Response) => void): void;
-  off(kind: "request", h: (req: CapturedRequest) => void): void;
-  off(kind: string, h: (arg: unknown) => void): void {
+  off(kind: string, h: (arg: never) => void): void {
     this.#handlers.get(kind)?.delete(h as (arg: unknown) => void);
   }
 
@@ -683,19 +653,10 @@ export class Page {
     return withTimeout(promise, opts.timeout ?? 10_000, "timed out waiting for a file chooser");
   }
 
-  /** Resolve when the page's next native download completes - requires
-   *  BrowserContext.setDownloadDir to have been called. */
-  async waitForDownload(opts: { timeout?: number } = {}): Promise<Download> {
-    const { promise, resolve, reject } = Promise.withResolvers<Download>();
-    this.#dlWaiters.push((d) => (d instanceof Download ? resolve(d) : reject(d)));
-    return withTimeout(promise, opts.timeout ?? 60_000, "timed out waiting for the browser download");
-  }
 
   /** The context this page belongs to. */
   context(): BrowserContext { return this.#ctx; }
 
-  /** @internal - for Download.path() to resolve against. */
-  downloadDirectory(): string | null { return this.#ctx.downloadDirectory(); }
 
   async waitForURL(pred: (u: URL) => boolean, opts: { timeout?: number } = {}): Promise<void> {
     const deadline = Date.now() + (opts.timeout ?? 30_000);
@@ -730,13 +691,13 @@ export class Page {
   /** @internal - resolve when the response body finished loading. */
   async waitNetDone(requestId: string, timeout: number): Promise<"done" | "failed"> {
     const st = this.#netState.get(requestId);
-    if (st === "done" || st === "failed") return st;
+    if (st === "done" || st === "failed") { this.#netState.delete(requestId); return st; }
     const { promise, resolve } = Promise.withResolvers<"done" | "failed">();
     let set = this.#netWaiters.get(requestId);
     if (!set) { set = new Set(); this.#netWaiters.set(requestId, set); }
     set.add(resolve);
     try { return await withTimeout(promise, timeout, "timed out waiting for the response body"); }
-    finally { set.delete(resolve); }
+    finally { set.delete(resolve); this.#netState.delete(requestId); }
   }
 
   locator(selector: string): Locator {
@@ -780,22 +741,6 @@ export class Response {
   }
 }
 
-/** One captured network request (requestWillBeSent), for inspection. */
-export class CapturedRequest {
-  #url: string;
-  #method: string;
-  #postData: string | null;
-
-  constructor(url: string, method: string | undefined, postData: string | undefined) {
-    this.#url = url;
-    this.#method = method ?? "GET";
-    this.#postData = postData ?? null;
-  }
-
-  url(): string { return this.#url; }
-  method(): string { return this.#method; }
-  postData(): string | null { return this.#postData; }
-}
 
 /** Intercepted <input type=file> chooser: hand it local files. */
 export class FileChooser {
@@ -814,25 +759,6 @@ export class FileChooser {
   }
 }
 
-/** A completed native browser download, moved into place by the caller. */
-export class Download {
-  #page: Page;
-  #name: string;
-
-  constructor(page: Page, suggestedFilename: string) {
-    this.#page = page;
-    this.#name = suggestedFilename;
-  }
-
-  suggestedFilename(): string { return this.#name; }
-
-  /** Where the file landed: the configured download dir + suggested name. */
-  path(): string {
-    const dir = this.#page.downloadDirectory();
-    if (dir === null) throw new Error("no download directory was configured");
-    return path.join(dir, this.#name);
-  }
-}
 
 // ---------------------------------------------------------------- locators
 

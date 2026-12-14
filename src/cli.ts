@@ -136,18 +136,42 @@ function defaultOptions(): Options {
   };
 }
 
-function parseArgs(argv: string[]): Options {
+/** Canonical model name for a user spelling (canonical names first, then
+ *  aliases), or null. Shared by the CLI parser and the MCP validator. */
+function canonicalModel(name: string): string | null {
+  const lower = name.toLowerCase();
+  return Object.keys(VALID_MODELS).find((m) => m.toLowerCase() === lower) ?? MODEL_ALIASES[lower] ?? null;
+}
+
+
+/** Generation-option rules shared by CLI parseArgs and MCP toolOptions:
+ *  the first error message, or null when valid. Callers canonicalize the
+ *  model (canonicalModel) before validating. */
+export function validateGenerationOptions(o: Options): string | null {
+  for (const r of o.refs) {
+    const abs = path.resolve(r);
+    if (!fs.existsSync(abs)) return `reference image not found: ${r}`;
+    if (!/\.(png|jpe?g|webp)$/i.test(abs)) return `reference is not a png/jpg/webp image: ${r}`;
+  }
+  if (o.ratio && !(o.ratio in VALID_RATIOS)) return `invalid ratio '${o.ratio}' (use one of ${Object.keys(VALID_RATIOS).join(", ")})`;
+  if (!(o.scale in VALID_SCALES)) return `invalid scale '${o.scale}' (use 1k or 2k)`;
+  if (o.thinking && !(o.thinking in VALID_THINKING)) return `invalid thinking level '${o.thinking}' (use low, medium, or high)`;
+  if (!Number.isInteger(o.count) || o.count < 1 || o.count > 4) return "--count must be an integer between 1 and 4";
+  return null;
+}
+/** Exported for tests (test/cli.test.ts); importing must not run main(). */
+export function parseArgs(argv: string[]): Options {
   const o: Options = defaultOptions();
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = argv[i]!;
     switch (a) {
       case "login": o.mode = "login"; break;
       case "mcp": o.mode = "mcp"; break;
       case "--model": case "-m": o.model = argv[++i] ?? fail("--model needs a value"); break;
       case "--ratio": case "-r": o.ratio = argv[++i] ?? fail("--ratio needs a value"); break;
-      case "--count": case "-n": o.count = Number.parseInt(argv[++i] ?? "", 10) || 0; break;
-      case "--scale": case "-s": o.scale = (argv[++i] ?? fail("--scale needs a value")).toLowerCase(); break;
+      case "--count": case "-n": { const raw = argv[++i] ?? ""; o.count = /^\d+$/.test(raw.trim()) ? Number.parseInt(raw, 10) : Number.NaN; break; }
+      case "--scale": case "-s": o.scale = (argv[++i] ?? fail("--scale needs a value")).toLowerCase() as "1k" | "2k"; break;
       case "--thinking": o.thinking = (argv[++i] ?? fail("--thinking needs a value")).toLowerCase(); break;
       case "--out": case "-o": o.out = argv[++i] ?? fail("--out needs a value"); break;
       case "--ref": case "-f": o.refs.push(argv[++i] ?? fail("--ref needs a value")); break;
@@ -161,8 +185,8 @@ function parseArgs(argv: string[]): Options {
       default:
         if (a.startsWith("--model=")) o.model = a.slice(8);
         else if (a.startsWith("--ratio=")) o.ratio = a.slice(8);
-        else if (a.startsWith("--count=")) o.count = Number.parseInt(a.slice(8), 10) || 0;
-        else if (a.startsWith("--scale=")) o.scale = a.slice(8).toLowerCase();
+        else if (a.startsWith("--count=")) o.count = /^\d+$/.test(a.slice(8).trim()) ? Number.parseInt(a.slice(8), 10) : Number.NaN;
+        else if (a.startsWith("--scale=")) o.scale = a.slice(8).toLowerCase() as "1k" | "2k";
         else if (a.startsWith("--thinking=")) o.thinking = a.slice(11).toLowerCase();
         else if (a.startsWith("--out=")) o.out = a.slice(6);
         else if (a.startsWith("--ref=")) o.refs.push(a.slice(7));
@@ -171,21 +195,14 @@ function parseArgs(argv: string[]): Options {
   }
   if (o.mode === "generate") o.prompt = rest.join(" ").trim();
   if (o.mode === "generate" && !o.prompt) { console.error(usage()); fail("a prompt is required"); }
-  const lower = o.model.toLowerCase();
-  const modelKey = Object.keys(VALID_MODELS).find((m) => m.toLowerCase() === lower) ?? MODEL_ALIASES[lower];
+  // help/version print and exit in main(); validating first would make
+  // `--help --model bogus` fail instead of showing usage.
+  if (o.mode === "help" || o.mode === "version") return o;
+  const modelKey = canonicalModel(o.model);
   if (!modelKey) fail(`invalid --model '${o.model}' (use one of ${Object.keys(VALID_MODELS).join(", ")})`);
-  o.model = modelKey!;
-  if (o.mode !== "help") {
-    for (const r of o.refs) {
-      const abs = path.resolve(r);
-      if (!fs.existsSync(abs)) fail(`reference image not found: ${r}`);
-      if (!/\.(png|jpe?g|webp)$/i.test(abs)) fail(`reference is not a png/jpg/webp image: ${r}`);
-    }
-  }
-  if (o.ratio && !(o.ratio in VALID_RATIOS)) fail(`invalid --ratio '${o.ratio}' (use one of ${Object.keys(VALID_RATIOS).join(", ")})`);
-  if (!(o.scale in VALID_SCALES)) fail(`invalid --scale '${o.scale}' (use 1k or 2k)`);
-  if (o.thinking && !(o.thinking in VALID_THINKING)) fail(`invalid --thinking '${o.thinking}' (use low, medium, or high)`);
-  if (o.mode !== "help" && (o.count < 1 || o.count > 4)) fail("--count must be between 1 and 4");
+  o.model = modelKey;
+  const validationError = validateGenerationOptions(o);
+  if (validationError) fail(validationError);
   return o;
 }
 
@@ -278,7 +295,7 @@ async function flowSignedIn(page: Page): Promise<boolean> {
   step("opening Google Flow");
   await page.goto(FLOW_URL, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1500);
-  return await page.evaluate(signedInJs).catch(() => false);
+  return await page.evaluate<boolean>(signedInJs).catch(() => false);
 }
 
 /** Drive the human through sign-in on an already-open, visible page. */
@@ -367,7 +384,7 @@ async function createProject(page: Page, opts: Options): Promise<void> {
 const radio = (page: Page, re: RegExp) =>
   page.locator('button[role="radio"]').filter({ hasText: re }).first();
 
-async function isChecked(loc: Locator): Promise<string> {
+async function isChecked(loc: Locator): Promise<string | null> {
   return loc.getAttribute("aria-checked").catch(() => "?");
 }
 
@@ -476,8 +493,11 @@ async function addReferences(page: Page, opts: Options): Promise<void> {
   await uploadBtn.click();
   (await chooserP).setFiles(opts.refs.map((r) => path.resolve(r)));
 
-  // wait until every file is listed and none still says "Uploading"
+  // Wait until every file is listed and none still says "Uploading".
+  // Falling through after the deadline would let the attach phase below
+  // silently substitute the first remaining option — fail instead.
   const upDeadline = Date.now() + 60_000;
+  let uploaded = false;
   while (Date.now() < upDeadline) {
     const done = await page.evaluate(
       `((n) => {
@@ -485,8 +505,11 @@ async function addReferences(page: Page, opts: Options): Promise<void> {
         return items.length >= n && !items.some((el) => /uploading/i.test(el.innerText || ''));
       })(${opts.refs.length})`,
     ).catch(() => false);
-    if (done) break;
+    if (done) { uploaded = true; break; }
     await page.waitForTimeout(1000);
+  }
+  if (!uploaded) {
+    throw new Error(`reference upload did not finish within 60s (${opts.refs.map((r) => path.basename(r)).join(", ")})`);
   }
 
   // Attach one reference per round, in command-line order. The panel's
@@ -537,7 +560,7 @@ async function addReferences(page: Page, opts: Options): Promise<void> {
   }
 
   // Best-effort post-check: chips in the composer (geometry-filtered imgs).
-  const chipCount = await page.evaluate(`(() => [...document.querySelectorAll("img")]
+  const chipCount = await page.evaluate<number>(`(() => [...document.querySelectorAll("img")]
     .filter((el) => {
       const r = el.getBoundingClientRect();
       return r.y > 700 && r.height > 12 && r.height < 80
@@ -658,12 +681,17 @@ async function sendPrompt(page: Page, prompt: string, opts: Options): Promise<st
 
 /** Pull the reason code out of a rejected batchexecute envelope:
  *  ["wrb.fr","SPrCad",null,null,null,[7,null,[[errorInfoType,["REASON"]]]],"generic"] */
-function rpcRejectReason(envelope: unknown[]): string | null {
+export function rpcRejectReason(envelope: unknown[]): string | null {
   const arr = (v: unknown): unknown[] | undefined => (Array.isArray(v) ? v : undefined);
-  const errObj = arr(arr(envelope[0])?.[6]);    // [7,null,[[errorInfo,[reason]]]]
-  const info = arr(arr(arr(errObj?.[2])?.[0])); // ["...google.rpc.ErrorInfo",["REASON"]]
-  const reason = arr(info?.[1])?.[0];
-  return typeof reason === "string" ? reason : null;
+  const frame = arr(envelope[0]);
+  // The error object sits at index 6 in some envelope shapes, 5 in others
+  // (download() falls back e0[6] ?? e0[5] the same way); try both.
+  for (const errObj of [arr(frame?.[6]), arr(frame?.[5])]) {
+    const info = arr(arr(errObj?.[2])?.[0]); // ["...google.rpc.ErrorInfo",["REASON"]]
+    const reason = arr(info?.[1])?.[0];
+    if (typeof reason === "string") return reason;
+  }
+  return null;
 }
 
 /** Download the generated images at the requested --scale.
@@ -913,7 +941,7 @@ interface McpToolResult {
   isError?: boolean;
 }
 
-class McpToolError extends Error {
+export class McpToolError extends Error {
   readonly code?: string;
   constructor(message: string, code?: string) {
     super(message);
@@ -983,37 +1011,29 @@ function enqueueSerialized<T>(fn: () => Promise<T>, onQueued?: (ahead: number) =
 
 /** Validate generate_image arguments into the shared Options shape, with
  *  the same defaults/valid values as the CLI flags. Throws McpToolError. */
-function toolOptions(params: Record<string, unknown>): { opts: Options; returnImage: boolean } {
+export function toolOptions(params: Record<string, unknown>): { opts: Options; returnImage: boolean } {
   const prompt = params.prompt;
   if (typeof prompt !== "string" || !prompt.trim()) throw new McpToolError("prompt is required");
   const modelRaw = params.model === undefined ? "Nano Banana 3" : params.model;
   if (typeof modelRaw !== "string") throw new McpToolError("model must be a string");
-  const lower = modelRaw.toLowerCase();
-  const modelKey = Object.keys(VALID_MODELS).find((m) => m.toLowerCase() === lower) ?? MODEL_ALIASES[lower];
+  const modelKey = canonicalModel(modelRaw);
   if (!modelKey) throw new McpToolError(`invalid model '${modelRaw}' (use one of ${Object.keys(VALID_MODELS).join(", ")})`);
   const ratio = params.ratio === undefined ? "16:9" : params.ratio;
-  if (typeof ratio !== "string" || !(ratio in VALID_RATIOS)) throw new McpToolError(`invalid ratio '${String(ratio)}' (use one of ${Object.keys(VALID_RATIOS).join(", ")})`);
+  if (typeof ratio !== "string") throw new McpToolError("ratio must be a string");
   const count = params.count === undefined ? 1 : params.count;
-  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > 4) throw new McpToolError("count must be an integer between 1 and 4");
+  if (typeof count !== "number") throw new McpToolError("count must be a number");
   const scale = params.scale === undefined ? "1k" : typeof params.scale === "string" ? params.scale.toLowerCase() : "";
-  if (!(scale in VALID_SCALES)) throw new McpToolError("invalid scale (use 1k or 2k)");
   const thinking = params.thinking === undefined ? "" : typeof params.thinking === "string" ? params.thinking.toLowerCase() : "invalid";
-  if (thinking && !(thinking in VALID_THINKING)) throw new McpToolError("invalid thinking level (use low, medium, or high)");
   const refsRaw = params.ref_paths === undefined ? [] : params.ref_paths;
   if (!Array.isArray(refsRaw) || refsRaw.some((r) => typeof r !== "string")) throw new McpToolError("ref_paths must be an array of file path strings");
   const refs = refsRaw as string[];
-  for (const r of refs) {
-    const abs = path.resolve(r);
-    if (!fs.existsSync(abs)) throw new McpToolError(`reference image not found: ${r}`);
-    if (!/\.(png|jpe?g|webp)$/i.test(abs)) throw new McpToolError(`reference is not a png/jpg/webp image: ${r}`);
-  }
   const out = params.out === undefined ? "" : params.out;
   if (typeof out !== "string") throw new McpToolError("out must be a string path");
   const returnImage = params.return_image === undefined ? false : params.return_image;
   if (typeof returnImage !== "boolean") throw new McpToolError("return_image must be a boolean");
   const opts = defaultOptions();
   opts.prompt = prompt;
-  opts.model = modelKey!;
+  opts.model = modelKey;
   opts.ratio = ratio;
   opts.count = count;
   opts.scale = scale as "1k" | "2k";
@@ -1022,12 +1042,15 @@ function toolOptions(params: Record<string, unknown>): { opts: Options; returnIm
   opts.out = out;
   opts.hidden = true;   // MCP generation never pops a window...
   opts.noLogin = true;  // ...and never signs in mid-call: login is its own tool
+  const validationError = validateGenerationOptions(opts);
+  if (validationError) throw new McpToolError(validationError);
   return { opts, returnImage };
 }
 
-async function toolGenerateImage(params: Record<string, unknown>, onProgress?: (msg: string) => void): Promise<McpToolResult> {
+async function toolGenerateImage(params: Record<string, unknown>, onProgress?: (msg: string) => void, browser = ""): Promise<McpToolResult> {
   const { opts, returnImage } = toolOptions(params);
-  opts.onProgress = onProgress;
+  opts.browser = browser; // the server-level --browser, parsed before mcp mode
+  opts.onProgress = onProgress; // runGeneration's step progress goes to the MCP client
   try {
     const files = await runGeneration(opts);
     const content: Array<Record<string, unknown>> = [{ type: "text", text: files.join("\n") }];
@@ -1050,9 +1073,9 @@ async function toolGenerateImage(params: Record<string, unknown>, onProgress?: (
   }
 }
 
-async function toolCheckLogin(onProgress?: (msg: string) => void): Promise<McpToolResult> {
+async function toolCheckLogin(onProgress?: (msg: string) => void, browser = ""): Promise<McpToolResult> {
   onProgress?.("checking sign-in");
-  const ctx = await launch(true, "").catch((e) => { throw new McpToolError(firstLine(e)); });
+  const ctx = await launch(true, browser).catch((e) => { throw new McpToolError(firstLine(e)); });
   try {
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     page.setDefaultTimeout(30_000);
@@ -1067,15 +1090,15 @@ async function toolCheckLogin(onProgress?: (msg: string) => void): Promise<McpTo
   }
 }
 
-async function toolLogin(onProgress?: (msg: string) => void): Promise<McpToolResult> {
-  let ctx = await launch(false, "").catch((e) => { throw new McpToolError(firstLine(e)); });
+async function toolLogin(onProgress?: (msg: string) => void, browser = ""): Promise<McpToolResult> {
+  let ctx = await launch(false, browser).catch((e) => { throw new McpToolError(firstLine(e)); });
   let page = ctx.pages()[0] ?? (await ctx.newPage());
   page.setDefaultTimeout(30_000);
   try {
     const opts = defaultOptions();
     opts.mode = "login";
+    opts.browser = browser; // sign-in relaunches keep the server-level browser
     opts.onProgress = onProgress;
-    ({ ctx, page } = await ensureSignedIn(ctx, page, opts));
     onProgress?.("signed in");
     return {
       content: [{ type: "text", text: "signed_in" }],
@@ -1086,7 +1109,7 @@ async function toolLogin(onProgress?: (msg: string) => void): Promise<McpToolRes
   }
 }
 
-async function runMcpServer(): Promise<void> {
+async function runMcpServer(browser = ""): Promise<void> {
   const send = (obj: unknown): void => { process.stdout.write(JSON.stringify(obj) + "\n"); };
   const sendResult = (id: unknown, result: unknown): void => send({ jsonrpc: "2.0", id, result });
   const sendError = (id: unknown, code: number, message: string): void => send({ jsonrpc: "2.0", id, error: { code, message } });
@@ -1139,9 +1162,9 @@ async function runMcpServer(): Promise<void> {
         const queued = (ahead: number) => onProgress?.(`queued behind ${ahead} other call${ahead === 1 ? "" : "s"}`);
         try {
           let result: McpToolResult;
-          if (name === "generate_image") result = await enqueueSerialized(() => toolGenerateImage(args, onProgress), queued);
-          else if (name === "check_login") result = await enqueueSerialized(() => toolCheckLogin(onProgress), queued);
-          else if (name === "login") result = await enqueueSerialized(() => toolLogin(onProgress), queued);
+          if (name === "generate_image") result = await enqueueSerialized(() => toolGenerateImage(args, onProgress, browser), queued);
+          else if (name === "check_login") result = await enqueueSerialized(() => toolCheckLogin(onProgress, browser), queued);
+          else if (name === "login") result = await enqueueSerialized(() => toolLogin(onProgress, browser), queued);
           else { sendError(id, -32602, `Unknown tool: ${name}`); break; }
           sendResult(id, result);
         } catch (err) {
@@ -1179,7 +1202,7 @@ async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.mode === "help") { console.log(usage()); return; }
   if (opts.mode === "version") { console.log(VERSION); return; }
-  if (opts.mode === "mcp") { await runMcpServer(); return; }
+  if (opts.mode === "mcp") { await runMcpServer(opts.browser); return; }
   if (opts.mode === "login") {
     let ctx = await launch(opts.hidden, opts.browser)
       .catch((e) => fail(firstLine(e))); // discovery/launch errors read best as one line
@@ -1206,4 +1229,9 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+// Run only when executed directly (bun/node/compiled entry), not when
+// imported by tests: Bun sets import.meta.main; Node has no such property,
+// so fall back to matching the entry path.
+const metaMain: unknown = typeof import.meta === "object" && import.meta !== null && "main" in import.meta ? import.meta.main : undefined;
+const isDirectRun = typeof metaMain === "boolean" ? metaMain : /(^|[\\/])cli\.(ts|js)$/.test(process.argv[1] ?? "");
+if (isDirectRun) await main();

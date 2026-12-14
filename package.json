@@ -1,1 +1,33 @@
-{"name":"flowworks","version":"0.4.0","description":"CLI to generate images with Nano Banana models on Google Flow","repository":{"type":"git","url":"git+https://gitlab.com/abmach/flowworks.git"},"type":"module","bin":{"flowworks":"./dist/cli.js"},"files":["dist/cli.js"],"engines":{"node":">=22.18.0","bun":">=1.4.0"},"scripts":{"flowworks":"bun src/cli.ts","login":"bun src/cli.ts login","debug":"bun src/cli.ts --debug","compile":"bun build --compile src/cli.ts --outfile flowworks","build":"bun build src/cli.ts --target=node --outfile dist/cli.js","prepack":"bun run build"}}
+{
+  "name": "flowworks",
+  "version": "0.5.0",
+  "description": "CLI to generate images with Nano Banana models on Google Flow",
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitlab.com/abmach/flowworks.git"
+  },
+  "type": "module",
+  "bin": {
+    "flowworks": "./dist/cli.js"
+  },
+  "files": ["dist/cli.js"],
+  "engines": {
+    "node": ">=22.18.0",
+    "bun": ">=1.4.0"
+  },
+  "scripts": {
+    "flowworks": "bun src/cli.ts",
+    "login": "bun src/cli.ts login",
+    "debug": "bun src/cli.ts --debug",
+    "compile": "bun build --compile src/cli.ts --outfile flowworks",
+    "build": "bun build src/cli.ts --target=node --outfile dist/cli.js",
+    "prepack": "bun run build",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

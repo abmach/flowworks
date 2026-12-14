@@ -25,11 +25,25 @@
 # double-staging the same version from two forges.
 
 stages:
+  - verify
   - publish
+
+# Gate on every pipeline (branches and tags): typecheck, unit tests, and a
+# build + --version smoke, so breakage surfaces before release staging.
+check:
+  stage: verify
+  image: node:24
+  script:
+    - npm install -g bun@1.4.5
+    - bun install --frozen-lockfile
+    - bun run typecheck
+    - bun test
+    - bun run build
+    - node dist/cli.js --version
 
 stage-npm:
   stage: publish
-  image: node:24
+  needs: ["check"]
   id_tokens:
     NPM_ID_TOKEN:
       aud: "npm:registry.npmjs.org"

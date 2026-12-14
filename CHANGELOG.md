@@ -7,16 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-14
+
 ### Added
-- README documents the MCP launch forms: compiled binary, or Bun/Node ≥ 22 from a checkout (there is no npm package, so no `npx`/`bunx` form).
+- README documents the MCP launch forms: compiled binary, Bun/Node ≥ 22 from a checkout, or — once a staged release is approved on the registry — `npx`/`bunx flowworks mcp` (see README "MCP server").
 
 ### Changed
-- Renamed the project from gflow to flowworks (command, binary, and package name). Data now lives in `~/.flowworks/`; the browser override env var is `FLOWWORKS_BROWSER`.
+- MCP server now honors a server-level `--browser` (previously silently ignored; auto-discovery was used instead).
+- `--count` accepts digits only: `--count=2x` and `--count 2.5` now fail validation instead of parsing as 2. `--help`/`--version` print without validating unrelated flags.
+
+### Fixed
+- A hung (not crashed) browser no longer hangs the CLI forever: CDP requests time out after 30s and fail the run.
+- Reference uploads that do not finish within 60s now fail the run naming the files, instead of silently attaching a different panel option.
+- 2K-upscale rejections where Flow places the error object at envelope index 5 (not 6) now surface the server's reason code.
 
 ## [0.4.0] — 2026-12-14
 
 ### Added
 - `gflow mcp` runs a local MCP server over stdio in the same standalone binary (no new dependencies): `generate_image` (same options/defaults as the CLI flags, saved-file paths in structured results, optional inline images via `return_image`), `check_login`, and `login` (visible browser; credentials are typed only there). Generation runs hidden, calls are serialized, and a signed-out profile returns a `not_signed_in` error instead of opening a window.
+
+### Changed
+- Renamed the project from gflow to flowworks (command, binary, and package name). Data now lives in `~/.flowworks/`; the browser override env var is `FLOWWORKS_BROWSER`.
 
 ## [0.3.0] — 2026-12-11
 
@@ -65,3 +76,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scripts that pass the pre-rename spelling keep working.
 - The version now appears in `--help` output and via a new `--version, -v` flag,
   sourced from `package.json`.
+
+[0.5.0]: https://gitlab.com/abmach/flowworks/-/compare/v0.4.0...v0.5.0
