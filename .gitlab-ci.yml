@@ -44,6 +44,7 @@ check:
 stage-npm:
   stage: publish
   needs: ["check"]
+  image: node:24
   id_tokens:
     NPM_ID_TOKEN:
       aud: "npm:registry.npmjs.org"
