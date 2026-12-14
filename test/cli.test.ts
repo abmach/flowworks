@@ -94,9 +94,17 @@ describe("rpcRejectReason", () => {
 
 describe("browserKey", () => {
   test("Chrome vs Chromium disambiguation and normalization", () => {
-    expect(browserKey("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")).toBe("chrome");
-    expect(browserKey("C:\\Chromium\\Application\\chrome.exe")).toBe("chromium");
-    expect(browserKey("/usr/bin/msedge")).toBe("msedge");
+    // browserKey consumes host-native exe paths, so feed it the host's own
+    // separators (a Windows path on POSIX makes basename a no-op — CI runs
+    // Linux, development runs Windows).
+    if (process.platform === "win32") {
+      expect(browserKey("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")).toBe("chrome");
+      expect(browserKey("C:\\Chromium\\Application\\chrome.exe")).toBe("chromium");
+    } else {
+      expect(browserKey("/opt/google/chrome/chrome")).toBe("chrome");
+      expect(browserKey("/opt/chromium/chrome")).toBe("chromium");
+    }
+    expect(browserKey("msedge")).toBe("msedge");
   });
 });
 
