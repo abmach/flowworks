@@ -1,0 +1,62 @@
+# Stages the package to npm when a version tag (v*) is pushed to GitLab.
+#
+# This pipeline only STAGES — a maintainer must then review and approve
+# the staged package with 2FA before it goes live:
+#
+#   npm stage list                    # find the stage id
+#   npm stage view    <stage-id>
+#   npm stage approve <stage-id>     # 2FA → published
+#
+# …or click Approve in npmjs.com → Staged Packages.
+#
+# One-time setup, npmjs.com → package settings → Trusted publishing:
+#
+#   Provider:     GitLab CI/CD
+#   Namespace:    abmach
+#   Project:      flowworks
+#   CI file:      .gitlab-ci.yml
+#   Allowed:      stage publish (keep direct publish off)
+#
+# No tokens anywhere: the pipeline authenticates via OIDC (id_tokens).
+# Note npm's expiry rule: a newly created trusted-publisher config must
+# complete its first successful stage within 2 days, or it expires.
+# There is deliberately no GitHub Actions publish workflow (the GitHub
+# mirror, if any, is read-only for releases): one staging pipeline avoids
+# double-staging the same version from two forges.
+
+stages:
+  - publish
+
+stage-npm:
+  stage: publish
+  image: node:24
+  id_tokens:
+    NPM_ID_TOKEN:
+      aud: "npm:registry.npmjs.org"
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v/'
+  script:
+    # npm CLI 11.15+ required for staged publishing; Bun builds dist/
+    - npm install -g npm@11.21.3 bun@1.4.5
+    # Sanity gate: the tag must match package.json
+    - PKG="v$(node -p "require('./package.json').version")"
+    - |
+      if [ "$PKG" != "$CI_COMMIT_TAG" ]; then
+        echo "Tag $CI_COMMIT_TAG does not match package.json version $PKG" >&2
+        exit 1
+      fi
+    # Smoke gate: the compiled dist runs under Node
+    - bun run build
+    - node dist/cli.js --version
+    # Graceful skip: already on the registry (re-pushed / retroactive tags)
+    - |
+      if npm view "flowworks@${CI_COMMIT_TAG#v}" version >/dev/null 2>&1; then
+        echo "$CI_COMMIT_TAG is already on the registry — skipping staging."
+        exit 0
+      fi
+    # --provenance: accepted by stage publish; whether the attestation
+    # survives the approve step gets proven at the next release.
+    - npm stage publish --provenance --access public
+    - 'echo "Staged $CI_COMMIT_TAG — a maintainer must now approve it: npm stage list && npm stage approve <stage-id> (2FA)."'
