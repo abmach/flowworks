@@ -9,7 +9,8 @@
  *
  * Options:
  *   --model, -m <name>                     Nano Banana 3 (default) | Nano Banana 2.1 | Nano Banana 2 Lite
- *   --ratio, -r <16:9|4:3|1:1|3:4|9:16>    Aspect ratio (default 16:9)
+ *   --ratio, -r <8:1|4:1|21:9|16:9|3:2|4:3|5:4|1:8|1:4|9:16|2:3|3:4|4:5|1:1>
+ *                                        Aspect ratio (default 16:9; list mirrors VALID_RATIOS)
  *   --count, -n <1..4>                     Images per generation (default 1)
  *   --scale, -s <1k|2k>                    Image resolution to generate at (default 1k)
  *   --thinking <low|medium|high>          Thinking level, where the model offers one (default: Flow's)
@@ -42,7 +43,11 @@ const PROFILE_DIR = path.join(homedir(), ".flowworks", "profile"); // base dir; 
 const ERROR_SHOT = path.join(homedir(), ".flowworks", "last-error.png"); // the tool's
 // own directory, not the caller's cwd: nobody wants mystery files dropped
 // wherever they happened to run the command from
-const VALID_RATIOS: Record<string, true> = { "16:9": true, "4:3": true, "1:1": true, "3:4": true, "9:16": true };
+// Every ratio in Flow's Aspect ratio dropdown, in menu order (verified live).
+const VALID_RATIOS: Record<string, true> = {
+  "8:1": true, "4:1": true, "21:9": true, "16:9": true, "3:2": true, "4:3": true, "5:4": true,
+  "1:8": true, "1:4": true, "9:16": true, "2:3": true, "3:4": true, "4:5": true, "1:1": true,
+};
 const VALID_MODELS: Record<string, true> = {
   "Nano Banana 3": true, "Nano Banana 2.1": true, "Nano Banana 2 Lite": true,
 };
@@ -88,7 +93,7 @@ function usage(): string {
     "",
     "Options:",
     "  --model, -m <name>                     Nano Banana 3 (default) | Nano Banana 2.1 | Nano Banana 2 Lite",
-    "  --ratio, -r <16:9|4:3|1:1|3:4|9:16>    Aspect ratio (default 16:9)",
+    `  --ratio, -r <${Object.keys(VALID_RATIOS).join("|")}> Aspect ratio (default 16:9)`,
     "  --count, -n <1..4>                     Images per generation (default 1)",
     "  --scale, -s <1k|2k>                    Image resolution to generate at (default 1k)",
     "  --thinking <low|medium|high>          Thinking level, where the model offers one (default: Flow's)",
@@ -356,7 +361,9 @@ async function ensureSignedIn(ctx: BrowserContext, page: Page, opts: Options): P
 
 // ---------------------------------------------------------------- Flow steps
 // Selectors verified against the live DOM (2026-09, Angular Material UI):
-//   new project  button.new-project-button
+//   new project  Projects tab (button.home-tab-pill) ->
+//                button.projects-grid-new-project-button (the pre-redesign
+//                button.new-project-button is gone; still tried first)
 //   settings     button[aria-label="Settings trigger"]  (toggle, text shows
 //                current config: "🍌 Nano Banana 3 crop_16_9 x1")
 //   tabs         button[role="radio"] with text "image Image" / "videocam Video"
@@ -370,13 +377,29 @@ async function ensureSignedIn(ctx: BrowserContext, page: Page, opts: Options): P
 //   prompt box   div.ProseMirror (contenteditable)
 //   send         button[aria-label="Start generation"]
 //   tile src     img.image src is an asb proxy URL "...=s1600-rw" (WebP preview);
-//                download() fetches it in-page rewritten to =s4096 JPEG
+//                download() fetches it in-page rewritten to =s4096 (JPEG, or
+//                PNG for transparent images)
 //   upscale      right-click tile -> Download -> "2K Upscaled" (2.1/Lite at
 //                --scale 2k; SPrCad RPC carries the image base64)
 
 async function createProject(page: Page, opts: Options): Promise<void> {
   step("creating a new project");
-  await page.locator("button.new-project-button").first().click();
+  // Flow's home redesign moved project creation behind the Projects tab;
+  // the old button.new-project-button no longer exists. Try it first in
+  // case it returns, else take the tab -> grid path (verified live).
+  const legacy = page.locator("button.new-project-button").first();
+  if (await legacy.isVisible().catch(() => false)) {
+    await legacy.click();
+  } else {
+    await page.locator("button.home-tab-pill").filter({ hasText: /Projects/ }).first().click();
+    await page.locator("button.projects-grid-new-project-button").first().click();
+  }
+  // The home page's prompt box is a ProseMirror too, so editor visibility
+  // alone fires before navigation: wait for the /project/ URL itself -
+  // runGeneration captures page.url() right after this returns, and
+  // cleanup deletes by that URL (capturing the home URL orphaned every
+  // project under the redesigned home page).
+  await page.waitForURL((u) => u.pathname.includes("/project/"), { timeout: 30_000 });
   await page.locator('div.ProseMirror').first().waitFor({ state: "visible", timeout: 30_000 });
   await debugPause(opts, "project view should be open");
 }
@@ -449,18 +472,23 @@ async function configureSettings(page: Page, opts: Options): Promise<boolean> {
   }
   // Aspect ratio moved from a radio group to a dropdown button labelled
   // "Aspect ratio: <current>" opening menuitemradio options ("16:9
-  // Widescreen", ...). The chip's crop_<ratio> segment confirms the pick.
-  const ratioEsc = opts.ratio.replace(/[/\\^$*+?.()|[\]{}]/g, "\\$&");
-  const cropTag = `crop_${opts.ratio.replace(":", "_")}`;
-  if (!(await chip()).includes(cropTag)) {
-    await page.locator('button[aria-label^="Aspect ratio"]').first().click();
+  // Widescreen", ...). Selection and confirmation key on the button's
+  // exact-ratio label: several ratios share one chip crop tag
+  // (crop_landscape / crop_portrait), so the chip cannot confirm the
+  // exact pick.
+  const ratioBtn = page.locator('button[aria-label^="Aspect ratio"]').first();
+  const labelRatio = async (): Promise<string | null> =>
+    (await ratioBtn.getAttribute("aria-label").catch(() => null))?.match(/^Aspect ratio:\s*(\S+)/i)?.[1] ?? null;
+  if ((await labelRatio()) !== opts.ratio) {
+    const ratioEsc = opts.ratio.replace(/[/\\^$*+?.()|[\]{}]/g, "\\$&");
+    await ratioBtn.click();
     await page.waitForTimeout(800);
     const item = page.locator('[role="menuitemradio"]').filter({ hasText: new RegExp(`^${ratioEsc}\\s`, "i") }).first();
     await item.click({ timeout: 10_000 });
     await page.waitForTimeout(800);
   }
-  if (!(await chip()).includes(cropTag)) {
-    throw new Error(`aspect ratio chip does not show ${cropTag} after selection (chip: "${await chip()}")`);
+  if ((await labelRatio()) !== opts.ratio) {
+    throw new Error(`aspect ratio ${opts.ratio} not applied (label: "${await labelRatio()}", chip: "${await chip()}")`);
   }
   note(`    chip: "${await chip()}"`);
   await debugPause(opts, "settings configured");
@@ -694,13 +722,49 @@ export function rpcRejectReason(envelope: unknown[]): string | null {
   return null;
 }
 
+/** A detected image format: the extension a default (or extensionless)
+ *  output name takes, and the MIME type MCP inline images carry. */
+export interface DetectedImageFormat { ext: string; mime: string; }
+
+/** Sniff an image's format from its magic bytes, or null for anything
+ *  else. Flow serves JPEG for opaque images and PNG for
+ *  transparent-background images (Nano Banana 3 native transparency);
+ *  WebP is accepted defensively since Flow's tile previews are WebP. */
+export function detectImageFormat(bytes: Uint8Array): DetectedImageFormat | null {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { ext: ".jpeg", mime: "image/jpeg" };
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { ext: ".png", mime: "image/png" };
+  if (bytes.length >= 12
+    && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF"
+    && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP") return { ext: ".webp", mime: "image/webp" };
+  return null;
+}
+
+
+/** Saved path for image `i` of `count`: the caller's --out (with its
+ *  extension kept verbatim when given), else the default
+ *  ./flowworks-<stamp> name taking the served format's extension - so a
+ *  transparent PNG lands as .png, not mislabeled .jpeg. With several
+ *  images, -1..-N is inserted before the extension. */
+export function outputPathFor(out: string, i: number, count: number, format: DetectedImageFormat, stamp = Date.now()): string {
+  const resolved = out ? path.resolve(out) : path.resolve(`flowworks-${stamp}`);
+  const ext = path.extname(resolved);
+  const stem = ext ? resolved.slice(0, resolved.length - ext.length) : resolved;
+  const finalExt = ext || format.ext;
+  return count === 1 ? `${stem}${finalExt}` : `${stem}-${i + 1}${finalExt}`;
+}
+
 /** Download the generated images at the requested --scale.
  *  Where the model generates at the requested resolution (Nano Banana 3
  *  via its settings radio, or 1K on any model), the tile <img> src - a
  *  session-bound asb proxy URL ending in a size suffix ("...=s1600-rw":
  *  a WebP preview at display size) - is fetched in-page with credentials
  *  after rewriting the suffix to =s4096 and dropping the -rw WebP
- *  rewrite, serving the generated original as JPEG at native size.
+ *  rewrite, serving the generated original at native size: JPEG for
+ *  opaque images, PNG for transparent-background ones (Nano Banana 3's
+ *  native transparency). The format is sniffed from the bytes, never
+ *  assumed - an extensionless or default output name takes the served
+ *  format's extension, while an explicit --out name is kept verbatim
+ *  (with a note when its extension denotes a different format).
  *  --scale 2k on models without a resolution radio (2.1 / 2 Lite, which
  *  generate at 1K) instead clicks the Download menu's "2K Upscaled"
  *  entry and captures the image from its SPrCad RPC response, falling
@@ -715,24 +779,27 @@ async function download(page: Page, opts: Options, mediaIds: string[], resolutio
   }))(${JSON.stringify(mediaIds)})`)) as (string | null)[];
   if (tileSrcs.some((s) => !s)) throw new Error("a generated image tile has no fetchable URL");
 
-  const suggestedExt = ".jpeg"; // Flow serves JPEG at the original size
-  let base = opts.out
-    ? path.resolve(opts.out) // --out accepts relative and absolute paths alike
-    : path.resolve(`flowworks-${Date.now()}${suggestedExt}`); // default: the current working folder
-  if (!path.extname(base)) base += suggestedExt;
-  const userExt = path.extname(base).toLowerCase();
-  if (userExt && userExt !== suggestedExt) {
-    note(`    note: Flow serves ${suggestedExt}; saving under your requested ${userExt}`);
-  }
-  fs.mkdirSync(path.dirname(base), { recursive: true });
-  // With several images, -1..-N is inserted before the extension.
-  const outs = mediaIds.map((_, i) => {
-    if (mediaIds.length === 1) return base;
-    const ext = path.extname(base);
-    return `${base.slice(0, base.length - ext.length)}-${i + 1}${ext}`;
-  });
+  const stamp = Date.now(); // one default-name timestamp for the whole batch
+  const resolvedOut = opts.out ? path.resolve(opts.out) : path.resolve(`flowworks-${stamp}`);
+  fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+  const userExt = opts.out ? path.extname(resolvedOut).toLowerCase() : "";
+  const outs: string[] = [];
+  let mismatchNoted = false;
+  const save = (i: number, bytes: Buffer): void => {
+    const format = detectImageFormat(bytes);
+    if (!format) {
+      throw new Error(`image ${i + 1}: download did not return a JPEG, PNG, or WebP image (got ${bytes.length} bytes)`);
+    }
+    if (userExt && userExt !== format.ext && !(format.ext === ".jpeg" && userExt === ".jpg") && !mismatchNoted) {
+      mismatchNoted = true;
+      note(`    note: Flow served ${format.mime}; saving under your requested ${userExt}`);
+    }
+    const outPath = outputPathFor(opts.out, i, mediaIds.length, format, stamp);
+    fs.writeFileSync(outPath, bytes);
+    outs[i] = outPath;
+  };
 
-  const fetchOriginal = async (i: number): Promise<void> => {
+  const fetchOriginal = async (i: number): Promise<Buffer> => {
     const url = tileSrcs[i]!.replace(/=s\d+[^/]*$/, "=s4096");
     const b64 = (await page.evaluate(`(async (u) => {
       const r = await fetch(u, { credentials: "include" });
@@ -742,16 +809,12 @@ async function download(page: Page, opts: Options, mediaIds: string[], resolutio
       for (let j = 0; j < buf.length; j += 0x8000) bin += String.fromCharCode(...buf.subarray(j, j + 0x8000));
       return btoa(bin);
     })(${JSON.stringify(url)})`)) as string;
-    const bytes = Buffer.from(b64, "base64");
-    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-      throw new Error(`image ${i + 1}: tile URL did not return a JPEG (got ${bytes.length} bytes)`);
-    }
-    fs.writeFileSync(outs[i]!, bytes);
+    return Buffer.from(b64, "base64");
   };
 
   const upscale = opts.scale === "2k" && !resolutionSelectable;
   for (let i = 0; i < mediaIds.length; i++) {
-    if (!upscale) { await fetchOriginal(i); continue; }
+    if (!upscale) { save(i, await fetchOriginal(i)); continue; }
     let twoKB64: string | null = null;
     let rpcError: string | null = null;
     const onResponse = async (res: Response) => {
@@ -797,15 +860,15 @@ async function download(page: Page, opts: Options, mediaIds: string[], resolutio
       page.off("response", onResponse);
     }
     const bytes = twoKB64 ? Buffer.from(twoKB64, "base64") : null;
-    if (bytes && bytes[0] === 0xff && bytes[1] === 0xd8) {
-      fs.writeFileSync(outs[i]!, bytes);
+    if (bytes && detectImageFormat(bytes)) {
+      save(i, bytes);
     } else {
       const hint = rpcError === "PUBLIC_ERROR_UNUSUAL_ACTIVITY"
         ? " - Google's abuse check rejected the upscale (usually transient; retry later)"
         : "";
       warn(`image ${i + 1}: 2K upscale failed (${rpcError ?? "no upscale response"}${hint})`);
       warn(`image ${i + 1}: saving the 1K original instead`);
-      await fetchOriginal(i);
+      save(i, await fetchOriginal(i));
     }
   }
   return outs;
@@ -848,6 +911,13 @@ async function cleanupProject(ctx: BrowserContext, projectUrl: string, opts: Opt
   } catch (e) {
     note(`    (${(e as Error).message.split("\n")[0]}) - relaunching the browser to clean up`);
   }
+  // Release the profile lock before relaunching onto the same profile:
+  // the failed instance may still be dying, and launching onto a locked
+  // profile fails (the same race ensureSignedIn's relock wait covers).
+  await ctx.close().catch(() => {});
+  const relock = Promise.withResolvers<void>();
+  setTimeout(relock.resolve, 2000);
+  await relock.promise;
   const fresh = await launch(opts.hidden, opts.browser).catch(() => null);
   if (!fresh) throw new Error("could not relaunch the browser for cleanup");
   try {
@@ -968,7 +1038,7 @@ const MCP_TOOLS = [
         scale: { type: "string", enum: ["1k", "2k"], default: "1k", description: "Generation resolution. 2K is native on Nano Banana 3; on 2.1 / 2 Lite it triggers Flow's 2K upscale (which may fall back to 1K with a warning)." },
         thinking: { type: "string", enum: ["low", "medium", "high"], description: "Thinking level where the model offers one; omit for the model's own default." },
         ref_paths: { type: "array", items: { type: "string" }, description: "Local png/jpg/webp file paths attached in the given order." },
-        out: { type: "string", description: "Output path and filename (relative or absolute). Default: ./flowworks-<timestamp>.jpeg in the server's working directory; with count > 1, -1..-N is inserted before the extension." },
+        out: { type: "string", description: "Output path and filename (relative or absolute). Default: ./flowworks-<timestamp>.jpeg (or .png when Flow returns a transparent PNG); with count > 1, -1..-N is inserted before the extension." },
         return_image: { type: "boolean", default: false, description: "Also return each saved image as inline image content (default false: paths only)." },
       },
       required: ["prompt"],
@@ -1055,9 +1125,13 @@ async function toolGenerateImage(params: Record<string, unknown>, onProgress?: (
     const files = await runGeneration(opts);
     const content: Array<Record<string, unknown>> = [{ type: "text", text: files.join("\n") }];
     if (returnImage) {
-      // Flow serves JPEG at the original size (see download()), whatever
-      // extension the caller asked to save under.
-      for (const f of files) content.push({ type: "image", data: fs.readFileSync(f).toString("base64"), mimeType: "image/jpeg" });
+      // The served format is sniffed from the saved bytes (JPEG normally,
+      // PNG for transparent images - see download()), whatever extension
+      // the caller asked to save under.
+      for (const f of files) {
+        const bytes = fs.readFileSync(f);
+        content.push({ type: "image", data: bytes.toString("base64"), mimeType: detectImageFormat(bytes)?.mime ?? "image/jpeg" });
+      }
     }
     onProgress?.("done");
     return { content, structuredContent: { files } };

@@ -1,6 +1,6 @@
 {
   "name": "flowworks",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "CLI to generate images with Nano Banana models on Google Flow",
   "repository": {
     "type": "git",

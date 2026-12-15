@@ -13,7 +13,7 @@
   which expose it; on Nano Banana 2 Lite, which has none, it is ignored
   with a warning. --count 1–4 downloads every image, with -1…-N inserted
   before the extension. Default output is ./flowworks-<timestamp>.jpeg in
-  the caller's working folder.
+  the caller's working folder (`.png` when Flow serves a transparent PNG).
 - stdout carries only saved-image absolute paths, one per line, last line =
   final image. Progress and warnings go to stderr (colorized on a terminal,
   NO_COLOR honored, suppressed when piped).
@@ -59,13 +59,17 @@
   generate at 1K.
 - Original: fetched in-page from the tile's asb proxy URL (size suffix
   rewritten to =s4096, WebP-rewrite suffix dropped) with credentials,
-  returning the generated JPEG at native size. The tile URL is
-  session-bound and serves a WebP preview as-is; a plain HTTP GET
+  returning the generated image at native size — JPEG normally, PNG for
+  transparent-background images (Nano Banana 3). The format is sniffed
+  from the bytes: default/extensionless output names take the served
+  format's extension, an explicit --out name is kept verbatim. The tile
+  URL is session-bound and serves a WebP preview as-is; a plain HTTP GET
   outside the browser does not return the image.
 - 2K on 2.1/Lite (--scale 2k): clicks the Download menu's "2K Upscaled"
   entry and writes the image from its SPrCad RPC response (base64 in
-  JSON). If Flow rejects the upscale, that image falls back to its 1K
-  original with a per-image warning carrying the server's reason.
+  JSON; JPEG or PNG responses both accepted). If Flow rejects the
+  upscale, that image falls back to its 1K original with a per-image
+  warning carrying the server's reason.
 - The Download menu's 4K/8K entries are paid tiers and are not used.
 
 ## Reference images

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-14
+
+### Added
+- Transparent-background images (Nano Banana 3 native transparency) now download as PNG instead of failing the JPEG-only check: the served format is sniffed from the bytes, default/extensionless outputs take its extension (`.png`), explicit `--out` names are kept with a mismatch note, PNG 2K-upscale responses are accepted, and MCP `return_image` reports the sniffed MIME type.
+- All 14 aspect ratios from Flow's Aspect ratio dropdown are now accepted (`8:1`, `4:1`, `21:9`, `3:2`, `5:4`, `1:8`, `1:4`, `2:3`, `4:5` newly; previously only `16:9`, `4:3`, `1:1`, `3:4`, `9:16`). Selection is confirmed by the dropdown button's exact-ratio label, since several ratios share a chip crop tag (`crop_landscape` / `crop_portrait`).
+
+### Fixed
+- Flow's homepage redesign moved New project behind the Projects tab (`button.new-project-button` no longer exists): project creation now clicks the Projects tab and the grid's New project button (the legacy button is still tried first if present), then waits for the `/project/` URL - the home prompt box is a ProseMirror too, so editor visibility alone captured the home URL and cleanup orphaned every project. The settings chip's crop tags were renamed in the same redesign (several ratios now share `crop_landscape`/`crop_portrait`/`crop_square` tags); ratio selection and confirmation therefore use the dropdown button's exact-ratio label, which is unique per ratio. Cleanup's browser relaunch now closes the failed instance and waits for the profile lock to release before relaunching. Verified live against the redesigned home page; other project-view and settings selectors are unchanged.
+
 ## [0.5.0] — 2026-12-14
 
 ### Added
@@ -78,3 +87,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sourced from `package.json`.
 
 [0.5.0]: https://gitlab.com/abmach/flowworks/-/compare/v0.4.0...v0.5.0
+[0.6.0]: https://gitlab.com/abmach/flowworks/-/compare/v0.5.0...v0.6.0

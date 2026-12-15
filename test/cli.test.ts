@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseArgs, toolOptions, rpcRejectReason, McpToolError } from "../src/cli.ts";
+import { parseArgs, toolOptions, rpcRejectReason, detectImageFormat, outputPathFor, McpToolError } from "../src/cli.ts";
 import { browserKey, CdpConnection } from "../src/cdp.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -71,7 +71,7 @@ describe("toolOptions", () => {
     expect(() => toolOptions({})).toThrow(McpToolError);
     expect(() => toolOptions({ prompt: "p", count: 5 })).toThrow("count");
     expect(() => toolOptions({ prompt: "p", count: 1.5 })).toThrow("count");
-    expect(() => toolOptions({ prompt: "p", ratio: "21:9" })).toThrow("ratio");
+    expect(() => toolOptions({ prompt: "p", ratio: "1:2" })).toThrow("ratio");
     expect(() => toolOptions({ prompt: "p", ref_paths: ["/nonexistent/x.png"] })).toThrow("not found");
   });
 });
@@ -158,6 +158,54 @@ describe("CdpConnection.send timeout (F3)", () => {
       conn.dispose();
     } finally {
       globalThis.WebSocket = real;
+    }
+  });
+});
+
+describe("detectImageFormat", () => {
+  test("sniffs JPEG, PNG (transparent), and WebP magic bytes", () => {
+    expect(detectImageFormat(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toEqual({ ext: ".jpeg", mime: "image/jpeg" });
+    expect(detectImageFormat(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toEqual({ ext: ".png", mime: "image/png" });
+    const webp = new Uint8Array(12);
+    webp.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    webp.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    expect(detectImageFormat(webp)).toEqual({ ext: ".webp", mime: "image/webp" });
+  });
+
+  test("rejects non-images and truncated headers", () => {
+    expect(detectImageFormat(new TextEncoder().encode("<html>not an image</html>"))).toBeNull();
+    expect(detectImageFormat(new Uint8Array([]))).toBeNull();
+    expect(detectImageFormat(new Uint8Array([0x52, 0x49, 0x46, 0x46]))).toBeNull(); // RIFF alone
+  });
+});
+
+describe("outputPathFor", () => {
+  const png = { ext: ".png", mime: "image/png" };
+  const jpeg = { ext: ".jpeg", mime: "image/jpeg" };
+
+  test("default and extensionless names take the served format's extension", () => {
+    expect(path.basename(outputPathFor("", 0, 1, jpeg, 123))).toBe("flowworks-123.jpeg");
+    expect(path.basename(outputPathFor("", 0, 1, png, 123))).toBe("flowworks-123.png");
+    expect(path.basename(outputPathFor("art/logo", 0, 1, png, 123))).toBe("logo.png");
+  });
+
+  test("an explicit --out extension is kept verbatim", () => {
+    expect(path.basename(outputPathFor("art/logo.png", 0, 1, png, 123))).toBe("logo.png");
+    expect(path.basename(outputPathFor("art/logo.jpg", 0, 1, jpeg, 123))).toBe("logo.jpg");
+    expect(path.basename(outputPathFor("art/logo.jpeg", 0, 1, png, 123))).toBe("logo.jpeg");
+  });
+
+  test("count > 1 inserts -1..-N before the extension", () => {
+    expect(path.basename(outputPathFor("", 0, 3, png, 123))).toBe("flowworks-123-1.png");
+    expect(path.basename(outputPathFor("art/logo", 2, 3, png, 123))).toBe("logo-3.png");
+    expect(path.basename(outputPathFor("art/logo.png", 1, 3, png, 123))).toBe("logo-2.png");
+  });
+});
+
+describe("valid ratios", () => {
+  test("every dropdown ratio passes generation-option validation", () => {
+    for (const ratio of ["8:1", "4:1", "21:9", "16:9", "3:2", "4:3", "5:4", "1:8", "1:4", "9:16", "2:3", "3:4", "4:5", "1:1"]) {
+      expect(toolOptions({ prompt: "x", ratio }).opts.ratio).toBe(ratio);
     }
   });
 });

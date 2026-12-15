@@ -60,12 +60,12 @@ bun run flowworks "a red fox in a snowy forest" \
 | Option | Values | Default |
 |---|---|---|
 | `--model, -m` | `Nano Banana 3` \| `Nano Banana 2.1` \| `Nano Banana 2 Lite` | `Nano Banana 3` |
-| `--ratio, -r` | `16:9` \| `4:3` \| `1:1` \| `3:4` \| `9:16` | `16:9` |
+| `--ratio, -r` | `8:1` \| `4:1` \| `21:9` \| `16:9` \| `3:2` \| `4:3` \| `5:4` \| `1:8` \| `1:4` \| `9:16` \| `2:3` \| `3:4` \| `4:5` \| `1:1` | `16:9` |
 | `--count, -n` | `1`–`4` images per generation | `1` |
 | `--scale, -s` | `1k` \| `2k` generation resolution (see notes) | `1k` |
 | `--thinking` | `low` \| `medium` \| `high` thinking level, where the model offers one | Flow's own default |
 | `--ref, -f` | reference image path (`png`/`jpg`/`webp`, repeatable) | none |
-| `--out, -o` | output path + filename (relative or absolute) | `./flowworks-<timestamp>.jpeg` |
+| `--out, -o` | output path + filename (relative or absolute) | `./flowworks-<timestamp>.jpeg` (`.png` for transparent output) |
 | `--hidden` | run without a visible window (reopens for sign-in if needed) | off |
 | `--no-login` | with `--hidden`: fail if signed out instead of reopening the browser for login | off |
 | `--browser` | which browser to drive: a short name (`chrome`, `edge`, `brave`, `chromium`, `vivaldi`, `opera`) or a full executable path | auto-discovery (or `FLOWWORKS_BROWSER`) |
@@ -78,7 +78,7 @@ Notes on options:
 - **Models**: Flow's flagship (and default) is now `Nano Banana 3`, replacing `Nano Banana Pro`, which no longer appears in the model menu — `--model "Nano Banana Pro"` is still accepted and maps to Nano Banana 3, and `--model "Nano Banana 2"` still maps to Nano Banana 2.1, so existing scripts keep working.
 
 - **References**: repeat `--ref` for each file — they're attached to the prompt **in command-line order** and steer the generation (e.g. *"combine all three objects into a single image"*). The panel's upload list doesn't preserve order internally, so flowworks matches each file by name to guarantee it.
-- Flow always serves JPEG; if your `--out` extension differs, the bytes are saved under your requested name and a note is printed.
+- **Format**: Flow serves JPEG for opaque images and PNG for transparent-background images (Nano Banana 3 — ask for a transparent background in the prompt). The format is detected from the downloaded bytes: a default or extensionless `--out` takes the served format's extension (`.png` for transparent images), while an explicit `--out` name is kept verbatim — if its extension denotes a different format, a note is printed.
 - `--count N` generates N images and **downloads all of them**: outputs get `-1`…`-N` inserted before the extension (`cabin-1.jpg`, `cabin-2.jpg`, …).
 - `--scale` selects the resolution the image is generated at, on models that expose it: Nano Banana 3 generates natively at 1K or 2K (2K 16:9 is 2720×1530), so the saved file is simply the generated original. Nano Banana 2.1 / 2 Lite generate at 1K, so there `--scale 2k` upscales server-side per image (~2752×1536 for 16:9) via the Download menu's "2K Upscaled" entry; if that upscale fails, flowworks **saves the 1K original instead and warns you** rather than exiting empty-handed. (On Nano Banana 3, choosing 2K in settings likewise leaves only the 2K original to download — there is no separate 1K download of a 2K generation.)
 - Every run **deletes its own project afterwards** — success or failure — so Flow's project list stays clean (see *How it works* §7).
@@ -155,9 +155,9 @@ report progress when the client sends a progress token. The CLI, including
 
 2. **Generation lifecycle** — verified against the live DOM: a `.loading-percentage` counter climbs while generating; the finished tile renders as `<img class="image" data-media-id="…" src="https://flow.google.com/asb/<token>=s1600-rw">`; an `unblurring` class runs while the image materializes. flowworks waits for a fully-loaded, un-blurred tile before touching anything — and also watches for the ways a generation *fails*: Flow's refusal notice ("Failed: … violate our policies …"), the progress counter clearing before every image exists, or a counter stuck for 3 minutes. Any of those fails the run immediately with Flow's own wording instead of waiting out the 10-minute timeout.
 
-3. **Downloading the original — in-page fetch.** The tile's `<img>` src is a session-bound asb proxy URL whose `=s1600-rw` suffix serves a WebP preview at display size. flowworks rewrites the suffix to `=s4096` (dropping the `-rw` WebP rewrite) and fetches it **in-page, with credentials**, which serves the generated original as JPEG at its native size. The pre-redesign signed CDN URL (fetchable from Node with a plain GET, no cookies) no longer exists, and the Download menu's "Original size" click now fires an RPC with no image payload and starts no browser download — so the in-page fetch is the download.
+3. **Downloading the original — in-page fetch.** The tile's `<img>` src is a session-bound asb proxy URL whose `=s1600-rw` suffix serves a WebP preview at display size. flowworks rewrites the suffix to `=s4096` (dropping the `-rw` WebP rewrite) and fetches it **in-page, with credentials**, which serves the generated original as JPEG at its native size — or as PNG, for transparent-background images. The format is sniffed from the returned bytes, never assumed. The pre-redesign signed CDN URL (fetchable from Node with a plain GET, no cookies) no longer exists, and the Download menu's "Original size" click now fires an RPC with no image payload and starts no browser download — so the in-page fetch is the download.
 
-4. **2K on 1K-native models — the RPC carries the image.** Nano Banana 3 generates at the settings resolution, so `--scale 2k` there needs no upscale step. Nano Banana 2.1 / 2 Lite always generate at 1K, so `--scale 2k` on those models clicks the Download menu's "2K Upscaled" entry: its reCAPTCHA-Enterprise-tokened `batchexecute` RPC (`rpcids=SPrCad`) still returns the upscaled image as base64 inside the JSON, which flowworks writes directly (the native browser download the click also triggers is cancelled by the new UI, so nothing lands in your Downloads folder). If Flow's server rejects the upscale (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, an intermittent abuse check), that image falls back to its 1K original fetched as in §3, with a per-image warning carrying the server's reason.
+4. **2K on 1K-native models — the RPC carries the image.** Nano Banana 3 generates at the settings resolution, so `--scale 2k` there needs no upscale step. Nano Banana 2.1 / 2 Lite always generate at 1K, so `--scale 2k` on those models clicks the Download menu's "2K Upscaled" entry: its reCAPTCHA-Enterprise-tokened `batchexecute` RPC (`rpcids=SPrCad`) still returns the upscaled image as base64 inside the JSON, which flowworks writes directly (PNG responses included; the native browser download the click also triggers is cancelled by the new UI, so nothing lands in your Downloads folder). If Flow's server rejects the upscale (`PUBLIC_ERROR_UNUSUAL_ACTIVITY`, an intermittent abuse check), that image falls back to its 1K original fetched as in §3, with a per-image warning carrying the server's reason.
 
    (The 4K/8K entries in that menu are paid tiers and out of scope.)
 
@@ -182,7 +182,7 @@ report progress when the client sends a progress token. The CLI, including
 |---|---|
 | `~/.flowworks/profile/<browser>/` | Persistent per-browser automation profiles (your Google session lives here) |
 | `~/.flowworks/last-error.png` | Full-page screenshot from the moment of the last failure |
-| `./flowworks-<timestamp>.jpeg` | Default output location (the current working folder) |
+| `./flowworks-<timestamp>.jpeg` / `.png` | Default output location (the current working folder; `.png` for transparent images) |
 | `src/cli.ts` | Everything — CLI, MCP server, Flow steps, download strategy |
 | `src/cdp.ts` | CDP layer — browser discovery, launch, and the Playwright-shaped automation API |
 | `CHANGELOG.md` | Release history |
