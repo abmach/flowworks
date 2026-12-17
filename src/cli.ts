@@ -283,6 +283,10 @@ async function launch(hidden: boolean, browser = ""): Promise<BrowserContext> {
       // the new download UI; CalculateNativeWinOcclusion: off-screen --hidden
       // windows must never be marked occluded (Flow defers work when hidden)
       "--disable-features=DownloadBubble,CalculateNativeWinOcclusion",
+      // The automation profile is dedicated, so there are no user extensions
+      // worth preserving; disabling them keeps component/policy extensions
+      // from injecting DOM or intercepting requests during a run.
+      "--disable-extensions",
     ],
   });
 }

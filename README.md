@@ -84,6 +84,7 @@ Notes on options:
 - Every run **deletes its own project afterwards** — success or failure — so Flow's project list stays clean (see *How it works* §7).
 
 - **Switching browsers**: each browser gets its own profile subfolder (`~/.flowworks/profile/<browser>/`), so the first run with a new `--browser` needs a one-time `bun run login` in it. Precedence: `--browser` flag → `FLOWWORKS_BROWSER` env var → first discovered browser.
+- **Extensions**: the browser launches with `--disable-extensions` — the automation profile is dedicated, so extensions from your normal browser profile are not loaded, and component or policy-installed extensions cannot interfere with a run.
 
 ## What a run looks like
 

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-16
+
+### Changed
+- The browser now launches with `--disable-extensions`: the dedicated automation profile already excludes user-installed extensions, and this also keeps component or policy-installed extensions from interfering with a run.
+
 ## [0.6.0] — 2026-12-14
 
 ### Added
@@ -88,3 +93,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [0.5.0]: https://gitlab.com/abmach/flowworks/-/compare/v0.4.0...v0.5.0
 [0.6.0]: https://gitlab.com/abmach/flowworks/-/compare/v0.5.0...v0.6.0
+[0.7.0]: https://gitlab.com/abmach/flowworks/-/compare/v0.6.0...v0.7.0
